@@ -101,7 +101,7 @@ function status(t){$('status').textContent=t}
 
 function clean(x){
   if(!x||typeof x.title!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x.date))return null;
-  return{title:x.title.slice(0,200),project:String(x.project||PROJECTS[0]).slice(0,60),kind:KINDS[x.kind]?x.kind:'ish',date:x.date,time:/^\d{2}:\d{2}$/.test(x.time)?x.time:'',done:!!x.done};
+  return{title:x.title.slice(0,200),project:String(x.project||PROJECTS[0]).slice(0,60),kind:KINDS[x.kind]?x.kind:'ish',date:x.date,time:/^\d{2}:\d{2}$/.test(x.time)?x.time:'',done:!!x.done,u:Number(x.u)||0,del:!!x.del};
 }
 
 const ready=(async()=>{
@@ -123,18 +123,51 @@ const ready=(async()=>{
   render();
 })();
 
+const SKEY='rejam-sync';
+function cfg(){try{return JSON.parse(localStorage.getItem(SKEY))}catch(e){return null}}
+let busy=false,again=false;
+async function sync(){
+  const c=cfg();if(!c)return;
+  if(busy){again=true;return}
+  busy=true;status('Jadvalga yuborilmoqda…');
+  try{
+    const res=await fetch(c.url,{method:'POST',body:JSON.stringify({key:c.key,items})});
+    const j=await res.json();
+    if(j.error)status('Parol noto‘g‘ri. Ulanish sozlamasini tekshiring.');
+    else{
+      for(const [id,v] of Object.entries(j.items)){const x=clean(v);if(x&&(!items[id]||x.u>=items[id].u))items[id]=x}
+      cache();render();status('Google Sheets bilan bir xil ✓');
+    }
+  }catch(e){status('Jadvalga ulanmadi. Rejalar telefonda saqlandi.')}
+  busy=false;
+  if(again){again=false;sync()}
+}
+function openSync(){
+  const c=cfg()||{url:'',key:''},s=$('sheet');
+  s.innerHTML=`<form id="sf"><div class="head" style="margin:0"><h2>Google Sheets</h2><button type="button" class="round" id="x" aria-label="Yopish">×</button></div>
+  <label>Web app havolasi<input id="su" type="url" required value="${esc(c.url)}" placeholder="https://script.google.com/macros/s/.../exec"></label>
+  <label>Parol<input id="sk" type="password" required value="${esc(c.key)}"></label>
+  <button class="main">Ulash</button></form>`;
+  s.hidden=false;$('x').onclick=close;
+  $('sf').onsubmit=e=>{
+    e.preventDefault();
+    const url=$('su').value.trim();
+    if(!url.startsWith('https://script.google.com/'))return $('su').focus();
+    try{localStorage.setItem(SKEY,JSON.stringify({url,key:$('sk').value}))}catch(err){}
+    close();sync();
+  };
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+
 async function put(id,data){
-  if(data)items[id]=data;else delete items[id];
+  data=data?{...data,del:false,u:Date.now()}:{...items[id],del:true,u:Date.now()};
+  items[id]=data;
   cache();render();
   await ready;
-  if(data)items[id]=data;else delete items[id];
-  cache();
-  if(!col)return render();
-  try{data?await col.doc(id).set(data):await col.doc(id).delete()}
-  catch(e){status('Saqlanmadi. Internetni tekshirib, qayta urinib ko‘ring.')}
+  sync();
 }
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-const sorted=()=>Object.entries(items).sort((a,b)=>(a[1].date+(a[1].time||'99')).localeCompare(b[1].date+(b[1].time||'99')));
+const sorted=()=>Object.entries(items).filter(e=>!e[1].del).sort((a,b)=>(a[1].date+(a[1].time||'99')).localeCompare(b[1].date+(b[1].time||'99')));
 
 function card([id,x]){
   const late=!x.done&&x.date<today();
@@ -179,14 +212,14 @@ function render(){
       const a=all.filter(e=>e[1].project===n),d=a.filter(e=>e[1].done).length,p=a.length?Math.round(d/a.length*100):0;
       return `<button class="card proj" data-proj="${esc(n)}"><div><b>${esc(n)}</b><span>${a.length?d+'/'+a.length+' · '+p+'%':'reja yo‘q'}</span></div><div class="bar"><i style="width:${p}%"></i></div></button>`;
     }).join('')+'</div>';
-    h+='<div class="tools">'+(dl?'<button class="ghost" data-backup="1">Zaxira olish</button>':'')+'<label class="ghost">Zaxirani tiklash<input type="file" id="file" accept=".json" hidden></label></div>';
+    h+='<div class="tools"><button class="ghost" data-sync="1" style="grid-column:1/-1">Google Sheets’ga ulash</button>'+(dl?'<button class="ghost" data-backup="1">Zaxira olish</button>':'')+'<label class="ghost">Zaxirani tiklash<input type="file" id="file" accept=".json" hidden></label></div>';
   }
   $('view').innerHTML=h;
 }
 
 function openSheet(id){
   const x=id?{...items[id]}:{title:'',project:filter||PROJECTS[0],kind:'ish',date:tab==='cal'?sel:today(),time:'',done:false};
-  const names=[...new Set([...PROJECTS,...Object.values(items).map(i=>i.project),x.project])];
+  const names=[...new Set([...PROJECTS,...Object.values(items).filter(i=>!i.del).map(i=>i.project),x.project])];
   const s=$('sheet');
   s.innerHTML=`<form id="f" role="dialog" aria-label="Reja">
   <div class="head" style="margin:0"><h2>${id?'Rejani o‘zgartirish':'Yangi reja'}</h2><button type="button" class="round" id="x" aria-label="Yopish">×</button></div>
@@ -233,6 +266,7 @@ document.addEventListener('click',async e=>{
   else if(d.edit){return openSheet(d.edit)}
   else if(d.proj){filter=d.proj;tab='all'}
   else if(d.clear){filter=null}
+  else if(d.sync){return openSync()}
   else if(d.backup){
     try{await dl.save({filename:'rejam-zaxira.json',data:JSON.stringify(items,null,1)});status('Zaxira saqlandi')}
     catch(err){status('Zaxira saqlanmadi')}
@@ -251,5 +285,6 @@ document.addEventListener('change',async e=>{
   }catch(err){status('Bu fayl o‘qilmadi. Rejam zaxira faylini tanlang.')}
 });
 render();
+ready.then(sync);
 </script>
 </body></html>
